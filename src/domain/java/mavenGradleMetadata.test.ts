@@ -29,6 +29,8 @@ it("classifies requested versions without interpolating properties", () => {
   expect(requestedVersionKind("[5.10,6.0)", "maven-pom")).toBe("range");
   expect(requestedVersionKind("(,1.0]", "maven-pom")).toBe("range");
   expect(requestedVersionKind("2.17.2", "maven-pom")).toBe("literal");
+  expect(requestedVersionKind("LATEST", "maven-pom")).toBe("dynamic");
+  expect(requestedVersionKind("RELEASE", "maven-pom")).toBe("dynamic");
   expect(requestedVersionKind(null, "maven-pom")).toBe("missing");
   expect(requestedVersionKind("]1.0,2.0]", "gradle-module")).toBe("range");
   expect(requestedVersionKind("[1.0,2.0[", "gradle-module")).toBe("range");

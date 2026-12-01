@@ -163,7 +163,8 @@ const GRADLE_RANGE = new RegExp(
 
 /**
  * Classify a requested version as spelled for its document format, without
- * interpolating or resolving. Gradle also writes an exclusive lower bound as `]`,
+ * interpolating or resolving. Maven resolves `LATEST` and `RELEASE` through
+ * repository metadata. Gradle also writes an exclusive lower bound as `]`,
  * and selects a version dynamically for a `+` prefix (`1.+`, `+`) or a
  * `latest.<status>` selector (`latest.release`).
  */
@@ -176,7 +177,10 @@ export const requestedVersionKind = (
   if (format === "gradle-module") {
     if (GRADLE_RANGE.test(value)) return "range";
     if (value.endsWith("+") || value.startsWith("latest.")) return "dynamic";
-  } else if (value.startsWith("[") || value.startsWith("(")) return "range";
+  } else {
+    if (value === "LATEST" || value === "RELEASE") return "dynamic";
+    if (value.startsWith("[") || value.startsWith("(")) return "range";
+  }
   return "literal";
 };
 
