@@ -216,6 +216,20 @@ describe("declared-extent edge cases", () => {
     ]);
   });
 
+  it("reports a header-only DDS as truncated when its size is not derived", async () => {
+    const bytes = ddsBc7Fixture(0);
+    bytes.writeUInt32LE(62, 128);
+    const result = await read("dds", bytes);
+    expect(result.metadata).toMatchObject({
+      payload_bytes: 0,
+      expected_payload_bytes: null,
+      extent_check: "truncated",
+    });
+    expect(result.coverage[0]?.limitations).toEqual([
+      "The DDS payload is empty, but its header declares a nonempty texture; the file is truncated. The exact payload size was not derived.",
+    ]);
+  });
+
   it("derives an unpadded DDS row size from its bit count", async () => {
     const result = await read("dds", rgbDds(3));
     expect(result.metadata).toMatchObject({

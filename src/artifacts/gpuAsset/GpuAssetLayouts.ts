@@ -196,14 +196,21 @@ export const ddsLayout = (
       `DDS payload holds ${String(payloadBytes)} byte(s) but its declared dimensions, mips and format need ${String(expected)}; the file is ${extent === "truncated" ? "truncated" : "followed by undeclared bytes"}.`,
     );
   }
-  if (expected === null)
-    limitations.push(
-      mips === undefined
-        ? `The DDS header declares ${String(declaredMips)} mip levels, more than ${String(MAX_LEVELS)}; the payload size was not derived.`
-        : !rowsUnpadded
-          ? "The DDS rows are padded to a declared pitch; the payload size was not derived."
-          : "The DDS payload size was not derived for this pixel format; payload bytes are listed but not checked against the declared dimensions.",
-    );
+  if (expected === null) {
+    if (payloadBytes === 0 && width > 0 && height > 0) {
+      extent = "truncated";
+      limitations.push(
+        "The DDS payload is empty, but its header declares a nonempty texture; the file is truncated. The exact payload size was not derived.",
+      );
+    } else
+      limitations.push(
+        mips === undefined
+          ? `The DDS header declares ${String(declaredMips)} mip levels, more than ${String(MAX_LEVELS)}; the payload size was not derived.`
+          : !rowsUnpadded
+            ? "The DDS rows are padded to a declared pitch; the payload size was not derived."
+            : "The DDS payload size was not derived for this pixel format; payload bytes are listed but not checked against the declared dimensions.",
+      );
+  }
   return {
     metadata: {
       kind: "dds",
