@@ -1,6 +1,7 @@
 import { MavenGradleUnresolvedCollector } from "./MavenGradleUnresolvedCollector.js";
 import { Budget } from "../domain/budget.js";
 import { decodeStrictUtf8 } from "../domain/strictUtf8.js";
+import { byteOrderMarkEncoding } from "../domain/textByteOrderMark.js";
 import { parseJsonWithDuplicatePolicy } from "../domain/jsonDuplicateMember.js";
 import { isRecord } from "../kernel/isRecord.js";
 import { malformedInput, unsupportedInput } from "../domain/parseFailure.js";
@@ -719,6 +720,186 @@ const parseGradle = (
   };
 };
 
+const UTF16_DECODERS = {
+  "utf-16le": new TextDecoder("utf-16le", { fatal: true }),
+  "utf-16be": new TextDecoder("utf-16be", { fatal: true }),
+} as const;
+
+type PomTextEncoding =
+  | "utf-8"
+  | "utf-16le"
+  | "utf-16be"
+  | "iso-8859-1"
+  | "us-ascii";
+
+const DECLARED_ENCODING = /^<\?xml\s[^?]*\bencoding\s*=\s*["']([^"']+)["']/u;
+
+const declaredEncoding = (text: string): string | undefined =>
+  DECLARED_ENCODING.exec(text)?.[1];
+
+const normalizeDeclaredEncoding = (
+  declaration: string,
+): PomTextEncoding | "utf-16" | undefined => {
+  switch (declaration.toLowerCase()) {
+    case "utf-8":
+      return "utf-8";
+    case "utf-16":
+      return "utf-16";
+    case "utf-16le":
+      return "utf-16le";
+    case "utf-16be":
+      return "utf-16be";
+    case "iso-8859-1":
+    case "latin1":
+      return "iso-8859-1";
+    case "us-ascii":
+    case "ascii":
+      return "us-ascii";
+    default:
+      return undefined;
+  }
+};
+
+const unsupportedPomEncoding = (declaration: string) =>
+  unsupportedInput(
+    MAVEN_GRADLE_METADATA_FORMAT,
+    `Selected XML file declares an unsupported encoding: ${declaration}. This reader supports UTF-8, UTF-16, ISO-8859-1, and US-ASCII.`,
+    { undecodedContent: true },
+  );
+
+const mismatchedPomEncoding = () =>
+  malformedInput(
+    MAVEN_GRADLE_METADATA_FORMAT,
+    "Selected XML file encoding declaration disagrees with its bytes.",
+  );
+
+const invalidPomEncoding = (encoding: PomTextEncoding) =>
+  malformedInput(
+    MAVEN_GRADLE_METADATA_FORMAT,
+    encoding === "utf-8"
+      ? "Selected file is not valid UTF-8."
+      : `Selected XML file is not valid ${encoding === "us-ascii" ? "US-ASCII" : "UTF-16"}.`,
+  );
+
+const decodePomUtf8 = (bytes: Uint8Array): string => {
+  try {
+    return decodeStrictUtf8(bytes, "strip-signature");
+  } catch {
+    throw invalidPomEncoding("utf-8");
+  }
+};
+
+const decodeLatin1 = (bytes: Uint8Array): string => {
+  let text = "";
+  for (let index = 0; index < bytes.length; index += 8192)
+    text += String.fromCharCode(...bytes.subarray(index, index + 8192));
+  return text;
+};
+
+const decodePomUtf16 = (
+  bytes: Uint8Array,
+  encoding: "utf-16le" | "utf-16be",
+): string => {
+  let text: string;
+  try {
+    text = UTF16_DECODERS[encoding].decode(bytes);
+  } catch {
+    throw invalidPomEncoding(encoding);
+  }
+  const declaration = declaredEncoding(text);
+  if (declaration !== undefined) {
+    const declared = normalizeDeclaredEncoding(declaration);
+    if (declared === undefined) throw unsupportedPomEncoding(declaration);
+    if (declared !== "utf-16" && declared !== encoding)
+      throw mismatchedPomEncoding();
+  }
+  return text;
+};
+
+/** Only a complete ASCII XML declaration is interpretable before body decoding. */
+const asciiXmlDeclaration = (bytes: Uint8Array): string | undefined => {
+  const start =
+    bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+  if (
+    bytes[start] !== 0x3c ||
+    bytes[start + 1] !== 0x3f ||
+    bytes[start + 2] !== 0x78 ||
+    bytes[start + 3] !== 0x6d ||
+    bytes[start + 4] !== 0x6c
+  )
+    return undefined;
+  for (let index = start + 5; index < bytes.length; index += 1) {
+    if (bytes[index]! > 0x7f) return undefined;
+    if (bytes[index] === 0x3f && bytes[index + 1] === 0x3e)
+      return decodeStrictUtf8(
+        bytes.subarray(start, index + 2),
+        "strip-signature",
+      );
+  }
+  return undefined;
+};
+
+const decodePomText = (bytes: Uint8Array): string => {
+  const declaration = asciiXmlDeclaration(bytes);
+  const declared =
+    declaration === undefined ? undefined : declaredEncoding(declaration);
+  if (declared === undefined) return decodePomUtf8(bytes);
+  const encoding = normalizeDeclaredEncoding(declared);
+  if (encoding === undefined) throw unsupportedPomEncoding(declared);
+  const hasUtf8Signature =
+    bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf;
+  if (hasUtf8Signature && encoding !== "utf-8") throw mismatchedPomEncoding();
+  if (encoding === "utf-8") return decodePomUtf8(bytes);
+  if (encoding === "iso-8859-1") return decodeLatin1(bytes);
+  if (encoding === "us-ascii") {
+    if (bytes.some((byte) => byte > 0x7f)) throw invalidPomEncoding("us-ascii");
+    return decodePomUtf8(bytes);
+  }
+  throw mismatchedPomEncoding();
+};
+
+const utf16Encoding = (
+  bytes: Uint8Array,
+): "utf-16le" | "utf-16be" | undefined => {
+  const marked = byteOrderMarkEncoding(bytes);
+  if (marked === "utf-32") throw unsupportedPomEncoding("UTF-32");
+  if (marked !== null) return marked;
+  if (
+    bytes[0] === 0x3c &&
+    bytes[1] === 0 &&
+    bytes[2] === 0x3f &&
+    bytes[3] === 0
+  )
+    return "utf-16le";
+  if (
+    bytes[0] === 0 &&
+    bytes[1] === 0x3c &&
+    bytes[2] === 0 &&
+    bytes[3] === 0x3f
+  )
+    return "utf-16be";
+  return undefined;
+};
+
+const decodePomSource = (bytes: Uint8Array): string | undefined => {
+  const wide = utf16Encoding(bytes);
+  if (wide !== undefined) {
+    const text = decodePomUtf16(bytes, wide);
+    return text.trimStart().startsWith("<") ? text : undefined;
+  }
+  let start =
+    bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf ? 3 : 0;
+  while (
+    start < bytes.length &&
+    (bytes[start] === 0x09 ||
+      bytes[start] === 0x0a ||
+      bytes[start] === 0x0d ||
+      bytes[start] === 0x20)
+  )
+    start += 1;
+  return bytes[start] === 0x3c ? decodePomText(bytes) : undefined;
+};
+
 /** Decode one bounded Maven POM or Gradle module-metadata document without resolution. */
 export const parseMavenGradleMetadata = (
   bytes: Uint8Array,
@@ -735,6 +916,8 @@ export const parseMavenGradleMetadata = (
       MAVEN_GRADLE_METADATA_FORMAT,
       "Selected file is empty.",
     );
+  const pomSource = decodePomSource(bytes);
+  if (pomSource !== undefined) return parsePom(pomSource, artifact, limits);
   let source: string;
   try {
     source = decodeStrictUtf8(bytes, "strip-signature");

@@ -19,14 +19,28 @@ import {
 } from "../domain/xmlDocument.js";
 import { parseMavenGradleMetadata } from "./MavenGradleMetadataParser.js";
 
-const parse = (source: string, path = "/artifacts/pom.xml") => {
-  const bytes = Buffer.from(source, "utf8");
+const parseBytes = (bytes: Uint8Array, path = "/artifacts/pom.xml") => {
   const report = parseMavenGradleMetadata(bytes, {
     path,
     sha256: createHash("sha256").update(bytes).digest("hex"),
     bytes: bytes.length,
   });
   return mavenGradleMetadataSchema.parse(report);
+};
+
+const parse = (source: string, path = "/artifacts/pom.xml") =>
+  parseBytes(Buffer.from(source, "utf8"), path);
+
+const utf16Bytes = (source: string, byteOrder: "le" | "be") => {
+  const littleEndian = Buffer.from(source, "utf16le");
+  if (byteOrder === "le")
+    return Buffer.concat([Buffer.from([0xff, 0xfe]), littleEndian]);
+  const bigEndian = Buffer.alloc(littleEndian.length);
+  for (let index = 0; index < littleEndian.length; index += 2) {
+    bigEndian[index] = littleEndian[index + 1]!;
+    bigEndian[index + 1] = littleEndian[index]!;
+  }
+  return Buffer.concat([Buffer.from([0xfe, 0xff]), bigEndian]);
 };
 
 it("preserves an opaque XML counting failure without allocating a DOM", () => {
@@ -591,6 +605,91 @@ it("records unread profiles without activating them", () => {
 
 it("refuses malformed XML as invalid format", () => {
   expectFailure("<project><artifactId>demo</project>", "malformed");
+});
+
+it("reads a Latin-1 POM using its declared encoding", () => {
+  const report = parseBytes(
+    Buffer.from(
+      `<?xml version="1.0" encoding="ISO-8859-1"?>
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.apache.maven.its.mng2254</groupId>
+  <artifactId>latin-1</artifactId>
+  <version>0.1-SNAPSHOT</version>
+  <packaging>pom</packaging>
+  <properties><label>café</label></properties>
+</project>
+`,
+      "latin1",
+    ),
+  );
+  expect(report.coordinates).toEqual({
+    group_id: "org.apache.maven.its.mng2254",
+    artifact_id: "latin-1",
+    version: "0.1-SNAPSHOT",
+    packaging: "pom",
+  });
+  expect(report.properties).toEqual([
+    { name: "label", value: "café", value_credentials_redacted: false },
+  ]);
+});
+
+it.each(["le", "be"] as const)(
+  "reads a BOM-marked UTF-16%s POM using its declared encoding",
+  (byteOrder) => {
+    const report = parseBytes(
+      utf16Bytes(
+        `<?xml version="1.0" encoding="UTF-16"?>
+<project>
+  <modelVersion>4.0.0</modelVersion>
+  <groupId>org.apache.maven.its.mng2254</groupId>
+  <artifactId>utf-16</artifactId>
+  <version>0.1-SNAPSHOT</version>
+  <packaging>pom</packaging>
+  <properties><label>café</label></properties>
+</project>
+`,
+        byteOrder,
+      ),
+    );
+    expect(report.coordinates).toEqual({
+      group_id: "org.apache.maven.its.mng2254",
+      artifact_id: "utf-16",
+      version: "0.1-SNAPSHOT",
+      packaging: "pom",
+    });
+    expect(report.properties).toEqual([
+      { name: "label", value: "café", value_credentials_redacted: false },
+    ]);
+  },
+);
+
+it("refuses a POM whose bytes disagree with its encoding declaration", () => {
+  expectFailure(
+    Buffer.from(
+      `<?xml version="1.0" encoding="UTF-16"?><project><artifactId>demo</artifactId></project>`,
+      "utf8",
+    ),
+    "malformed",
+  );
+  expectFailure(
+    Buffer.from(
+      `<?xml version="1.0" encoding="UTF-8"?><project><artifactId>café</artifactId></project>`,
+      "latin1",
+    ),
+    "malformed",
+  );
+});
+
+it("refuses an unsupported POM encoding declaration", () => {
+  expectFailure(
+    `<?xml version="1.0" encoding="KOI8-R"?><project><artifactId>demo</artifactId></project>`,
+    "unsupported",
+  );
+});
+
+it("keeps Gradle module metadata strict UTF-8", () => {
+  expectFailure(utf16Bytes(gradleModuleFixture, "le"), "malformed");
 });
 
 it("refuses a document type declaration", () => {
