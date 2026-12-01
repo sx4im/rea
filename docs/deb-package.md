@@ -38,8 +38,8 @@ operators and architecture qualifiers. Missing optional fields stay `null`,
 not empty lists or empty strings.
 
 `conffiles` and `md5sums` report presence and line counts. Maintainer scripts
-(`preinst`, `postinst`, `prerm`, `postrm`, `config`, `triggers`) report only
-the interpreter line and byte length. Script text is not returned and is never
+(`preinst`, `postinst`, `prerm`, `postrm`, `config`) report only the
+interpreter line and byte length. Script text is not returned and is never
 executed.
 
 `data_entries` inventories data.tar paths with type, mode, size, owner, and

@@ -155,13 +155,11 @@ it("reads identity, relationships, scripts, inventory, and md5sums cross-check",
     ],
   ]);
   expect(report.control?.maintainer_scripts).toEqual(
-    ["preinst", "postinst", "prerm", "postrm", "config", "triggers"].map(
-      (name) => ({
-        name,
-        interpreter: "/bin/sh",
-        bytes: 17,
-      }),
-    ),
+    ["preinst", "postinst", "prerm", "postrm", "config"].map((name) => ({
+      name,
+      interpreter: "/bin/sh",
+      bytes: 17,
+    })),
   );
   expect(report.data_entries.map((entry) => [entry.path, entry.type])).toEqual([
     [".", "directory"],
@@ -646,6 +644,25 @@ it("reads control files from the control.tar root, not nested paths", async () =
   expect(report.control?.maintainer_scripts).toEqual([]);
 });
 
+it("does not count trigger declarations as maintainer scripts", async () => {
+  const report = await parse(
+    debPackageFixture({
+      controlEntries: [
+        {
+          name: "./control",
+          content: "Package: hello\nVersion: 1.0\nArchitecture: all\n",
+        },
+        {
+          name: "./triggers",
+          content: "activate-noawait ldconfig\n",
+          mode: 0o644,
+        },
+      ],
+    }),
+  );
+  expect(report.control?.maintainer_scripts).toEqual([]);
+});
+
 it("keeps UTF-8, surrounding spaces, and backslashes in tar names", async () => {
   const sum = "d41d8cd98f00b204e9800998ecf8427e";
   const names = [
@@ -819,7 +836,7 @@ it("summarizes retained Debian package facts without reopening the archive", asy
     version: "1:2.03-1",
     architecture: "all",
     relationship_group_count: 6,
-    maintainer_script_count: 6,
+    maintainer_script_count: 5,
     data_entry_count: 7,
     issue_count: 0,
   });
