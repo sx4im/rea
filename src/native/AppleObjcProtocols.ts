@@ -17,13 +17,28 @@ import { errorMessage } from "../kernel/errorMessage.js";
 
 /** A failed list still owns the names read before its unreadable suffix. */
 export type ObjcProtocolListResult = Result<
-  string[],
+  {
+    readonly names: string[];
+    /** Symbols of adopted protocols bound in another image. */
+    readonly boundSymbols: string[];
+  },
   {
     readonly _tag: "ProtocolListUnreadable";
     readonly names: string[];
+    readonly boundSymbols: string[];
     readonly reason: string;
   }
 >;
+
+const PROTOCOL_SYMBOL = /^_OBJC_PROTOCOL_\$_(.+)$/u;
+
+/** External protocol name from a bound `_OBJC_PROTOCOL_$_Name` symbol. */
+const boundProtocolName = (symbol: string): string | undefined =>
+  PROTOCOL_SYMBOL.exec(symbol)?.[1];
+
+/** Why an adopted protocol bound in another image keeps its parent partial. */
+const boundProtocolReason = (symbol: string): string =>
+  `adopted protocol bound to ${symbol} and is not decoded`;
 
 /**
  * Why a protocol's `_classProperties` list is unaccounted for, or null when
@@ -55,6 +70,10 @@ export const createObjcProtocolReader = (input: {
     pointer(address: bigint): bigint;
     /** Pointer fixup outcome so `_classProperties` distinguishes null from bind/unknown. */
     resolvePointer(address: bigint): PointerResolution;
+    /** The symbol a pointer at `address` is bound to, when it is a bind fixup. */
+    bound(
+      address: bigint,
+    ): { readonly symbol: string; readonly library: string | null } | undefined;
     /** Plain 64-bit data, never a fixup. */
     u64(address: bigint): bigint;
     i32(address: bigint): number;
@@ -71,9 +90,10 @@ export const createObjcProtocolReader = (input: {
     onTruncated?: () => void,
   ): Generator<bigint, ObjcProtocolListResult, void> {
     const names: string[] = [];
+    const boundSymbols: string[] = [];
     try {
       const address = read.pointer(field);
-      if (address === 0n) return ok(names);
+      if (address === 0n) return ok({ names, boundSymbols });
       // `count` is plain uintptr_t data, not a pointer fixup.
       const count = read.u64(address);
       if (count > 20000n)
@@ -86,16 +106,34 @@ export const createObjcProtocolReader = (input: {
           onTruncated?.();
           break;
         }
-        const protocol = read.pointer(address + 8n + index * 8n);
+        const entry = address + 8n + index * 8n;
+        // A bound entry names a protocol in another image: keep it as a
+        // binding instead of reading its zero as an address. Only a
+        // `_OBJC_PROTOCOL_$_` symbol names a protocol; any other binding
+        // leaves the list unreadable with the symbol in the reason.
+        const boundEntry = read.bound(entry);
+        if (boundEntry !== undefined) {
+          const boundName = boundProtocolName(boundEntry.symbol);
+          if (boundName === undefined)
+            throw malformedInput(
+              "macho",
+              `Adopted protocol at 0x${entry.toString(16)} is bound to ${boundEntry.symbol} and is not a protocol`,
+            );
+          names.push(boundName);
+          boundSymbols.push(boundEntry.symbol);
+          continue;
+        }
+        const protocol = read.pointer(entry);
         names.push(name(protocol));
         yield protocol;
       }
-      return ok(names);
+      return ok({ names, boundSymbols });
     } catch (cause: unknown) {
       if (expectedAppleMetadataReadFailure(cause) === null) throw cause;
       return err({
         _tag: "ProtocolListUnreadable",
         names,
+        boundSymbols,
         reason: errorMessage(cause),
       });
     }
@@ -167,9 +205,17 @@ export const createObjcProtocolReader = (input: {
         budgetTruncated = true;
       };
       const adopted = yield* protocolEntries(address + 16n, onTruncated);
+      const boundSymbols = adopted.ok
+        ? adopted.value.boundSymbols
+        : adopted.error.boundSymbols;
+      const boundReasons = boundSymbols.map(boundProtocolReason);
       if (!adopted.ok)
         failures.push(
           `Protocol 0x${address.toString(16)} adopted protocol list: ${adopted.error.reason}`,
+        );
+      for (const reason of boundReasons)
+        failures.push(
+          `Protocol 0x${address.toString(16)} adopted protocol list: ${reason}`,
         );
       if (protocolName.length === 0)
         throw malformedInput("macho", "Objective-C protocol has an empty name");
@@ -243,6 +289,7 @@ export const createObjcProtocolReader = (input: {
       const decodeReasons = [
         ...propertyReasons,
         ...(adopted.ok ? [] : ["protocol_list_unreadable"]),
+        ...boundReasons,
         ...(skipped.length === 0 ? [] : ["protocol_method_selector_empty"]),
         ...(budgetTruncated ? ["max_records_reached"] : []),
       ];
@@ -254,7 +301,9 @@ export const createObjcProtocolReader = (input: {
       });
       result.objc_protocol_records.push({
         name: protocolName,
-        adopted_protocols: adopted.ok ? adopted.value : adopted.error.names,
+        adopted_protocols: adopted.ok
+          ? adopted.value.names
+          : adopted.error.names,
         methods: required,
         optional_methods: optional,
         location: read.location(address),

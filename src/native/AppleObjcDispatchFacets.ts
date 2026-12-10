@@ -253,6 +253,7 @@ export const decodeObjcDispatchFacets = (input: {
       u32: read.u32,
       pointer: read.pointer,
       resolvePointer: read.resolvePointer,
+      bound: read.bound,
       string: read.string,
       location: read.location,
       evidence: read.evidence,
@@ -425,8 +426,16 @@ export const decodeObjcDispatchFacets = (input: {
       failures.push(
         `Protocol list of ${name}: ${adoptedProtocols.error.reason}`,
       );
+    const boundSymbols = adoptedProtocols.ok
+      ? adoptedProtocols.value.boundSymbols
+      : adoptedProtocols.error.boundSymbols;
+    const boundReasons = boundSymbols.map(
+      (symbol) => `adopted protocol bound to ${symbol} and is not decoded`,
+    );
+    for (const reason of boundReasons)
+      failures.push(`Protocol list of ${name}: ${reason}`);
     const protocols = adoptedProtocols.ok
-      ? adoptedProtocols.value
+      ? adoptedProtocols.value.names
       : adoptedProtocols.error.names;
     const classDecodeReasons = [
       ...(superclass.name === null && !root
@@ -434,6 +443,7 @@ export const decodeObjcDispatchFacets = (input: {
         : []),
       ...(classListTruncated ? ["max_records_reached"] : []),
       ...(adoptedProtocols.ok ? [] : ["protocol_list_unreadable"]),
+      ...boundReasons,
     ];
     result.objc_classes.push({
       name,

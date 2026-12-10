@@ -278,6 +278,18 @@ export const decodeObjcCategories = (input: {
               `0x${(category + 32n).toString(16)}`,
             ),
           );
+        const boundSymbols = protocols.ok
+          ? protocols.value.boundSymbols
+          : protocols.error.boundSymbols;
+        for (const symbol of boundSymbols)
+          input.issues.push(
+            issue(
+              "objc_properties_categories",
+              "category_protocol_list_bound",
+              `Category ${name} adopted protocol bound to ${symbol} and is not decoded`,
+              `0x${(category + 32n).toString(16)}`,
+            ),
+          );
         const properties = readObjcPropertiesOf(read, category + 40n, {
           owner: `category ${name}`,
           admit: input.admit,
@@ -294,6 +306,9 @@ export const decodeObjcCategories = (input: {
         const decodeReasons = [
           ...(className === null ? ["category_class_unresolved"] : []),
           ...(protocols.ok ? [] : ["protocol_list_unreadable"]),
+          ...(boundSymbols.length === 0
+            ? []
+            : ["category_protocol_list_bound"]),
           ...(classProperties === null ? [] : [classProperties.code]),
           ...(budgetTruncated ? ["max_records_reached"] : []),
         ];
@@ -308,7 +323,9 @@ export const decodeObjcCategories = (input: {
                 : "local",
           instance_methods: instanceMethods,
           class_methods: classMethods,
-          protocols: protocols.ok ? protocols.value : protocols.error.names,
+          protocols: protocols.ok
+            ? protocols.value.names
+            : protocols.error.names,
           properties,
           location: read.location(category),
           decode:

@@ -2986,6 +2986,111 @@ describe("Objective-C adopted protocol-list count limit", () => {
   );
 });
 
+describe("Objective-C adopted protocol bind entries", () => {
+  // FixtureProtocol at 0x740 adopts [AdoptedQ, <bound entry>, AdoptedR]
+  // when bound, or [AdoptedQ, AdoptedR] as the unbound control. The bound
+  // entry is a zero on disk whose LC_DYLD_INFO_ONLY stream binds it to
+  // _OBJC_PROTOCOL_$_External in another image.
+  const boundAdoptedProtocolImage = (bound: boolean) => {
+    const bytes = withProtocolListSection(fixture());
+    const ptr = (at: number, target: number) =>
+      bytes.writeBigUInt64LE(base + BigInt(target), at);
+    ptr(0x750, 0xa00);
+    bytes.writeBigUInt64LE(bound ? 3n : 2n, 0xa00);
+    ptr(0xa08, 0xa40);
+    if (bound) {
+      bytes.writeBigUInt64LE(0n, 0xa10);
+      ptr(0xa18, 0xc00);
+    } else {
+      ptr(0xa10, 0xc00);
+    }
+    for (const [record, nameOffset, name] of [
+      [0xa40, 0xd00, "AdoptedQ"],
+      [0xc00, 0xd10, "AdoptedR"],
+    ] as const) {
+      ptr(record + 8, nameOffset);
+      bytes.writeUInt32LE(72, record + 64);
+      bytes.write(`${name}\0`, nameOffset);
+    }
+    if (!bound) return bytes;
+    const dyldInfo = 32 + 232;
+    bytes.writeUInt32LE(0x80000022, dyldInfo);
+    bytes.writeUInt32LE(48, dyldInfo + 4);
+    bytes.writeUInt32LE(0xf00, dyldInfo + 16);
+    const bind = Buffer.from([
+      0x11, // SET_DYLIB_ORDINAL_IMM 1
+      0x40, // SET_SYMBOL_TRAILING_FLAGS_IMM 0
+      ...Buffer.from("_OBJC_PROTOCOL_$_External\0"),
+      0x51, // SET_TYPE_IMM pointer
+      0x70, // SET_SEGMENT_AND_OFFSET_ULEB segment 0
+      0x90,
+      0x14, // ULEB offset 0xa10
+      0x90, // DO_BIND
+      0x00, // DONE
+    ]);
+    bytes.writeUInt32LE(bind.length, dyldInfo + 20);
+    const dylibCommand = dyldInfo + 48;
+    bytes.writeUInt32LE(0xc, dylibCommand); // LC_LOAD_DYLIB
+    bytes.writeUInt32LE(56, dylibCommand + 4);
+    bytes.writeUInt32LE(24, dylibCommand + 8);
+    bytes.write("/usr/lib/libobjc.A.dylib\0", dylibCommand + 24);
+    bytes.writeUInt32LE(3, 16); // segment, dyld info, and dependent dylib
+    bytes.writeUInt32LE(336, 20);
+    bind.copy(bytes, 0xf00);
+    return bytes;
+  };
+  const classCoverage = (
+    result: ReturnType<typeof decodeAppleDispatchMetadata>,
+  ) =>
+    result.coverage.find(
+      ({ facet }) => facet === "objc_class_method_ivar_metadata",
+    );
+
+  it("keeps a bound adopted-protocol entry as a named binding", () => {
+    const result = decodeAppleDispatchMetadata(
+      boundAdoptedProtocolImage(true),
+      100,
+      provenance,
+    );
+    expect(result.objc_protocol_records).toMatchObject([
+      { name: "AdoptedQ", decode: { status: "decoded" } },
+      { name: "AdoptedR", decode: { status: "decoded" } },
+      {
+        name: "FixtureProtocol",
+        adopted_protocols: ["AdoptedQ", "External", "AdoptedR"],
+        decode: {
+          status: "partial",
+          reason:
+            "adopted protocol bound to _OBJC_PROTOCOL_$_External and is not decoded",
+        },
+      },
+    ]);
+    expect(classCoverage(result)?.reason ?? "").toContain(
+      "_OBJC_PROTOCOL_$_External",
+    );
+    expect(classCoverage(result)?.reason ?? "").not.toContain(
+      "Unmapped or ambiguous metadata pointer 0x8",
+    );
+  });
+
+  it("decodes an unbound adopted-protocol list completely", () => {
+    const result = decodeAppleDispatchMetadata(
+      boundAdoptedProtocolImage(false),
+      100,
+      provenance,
+    );
+    expect(result.objc_protocol_records).toMatchObject([
+      { name: "AdoptedQ", decode: { status: "decoded" } },
+      { name: "AdoptedR", decode: { status: "decoded" } },
+      {
+        name: "FixtureProtocol",
+        adopted_protocols: ["AdoptedQ", "AdoptedR"],
+        decode: { status: "decoded", reason: null },
+      },
+    ]);
+  });
+});
+
 describe("Swift type record sections", () => {
   it("lists a noncopyable type recorded in __swift5_types2 beside __swift5_types", () => {
     const bytes = Buffer.alloc(4096);
